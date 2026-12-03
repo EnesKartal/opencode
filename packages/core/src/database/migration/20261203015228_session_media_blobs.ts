@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { mkdir, rename, stat, writeFile } from "node:fs/promises"
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { sql } from "drizzle-orm"
 import { Effect } from "effect"
@@ -103,6 +103,9 @@ async function storeFile(directory: string, hash: string, data: Uint8Array) {
   if (createHash("sha256").update(data).digest("hex") !== hash) throw new Error(`bytes don't match their hash ${hash}`)
   await mkdir(directory, { recursive: true })
   const part = `${target}.migration.part`
-  await writeFile(part, data, { mode: 0o600 })
+  // Read-only like every stored file, since a session may hand its path to the agent. A part left by a run that
+  // died is read-only too, so it goes first.
+  await rm(part, { force: true })
+  await writeFile(part, data, { mode: 0o400 })
   await rename(part, target)
 }

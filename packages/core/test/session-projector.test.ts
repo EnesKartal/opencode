@@ -46,7 +46,7 @@ import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
 import { Snapshot } from "@opencode/core/snapshot"
 import { BlobStore } from "@opencode/core/blob-store"
 import { BlobV2Table } from "@opencode/core/blob-store/sql"
-import { Global } from "@opencode/util/global"
+import type { FileAttachment } from "@opencode/schema/prompt"
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -1654,26 +1654,35 @@ describe("SessionProjector", () => {
     }).pipe(Effect.provide(mediaBlob)),
   )
 
-  it.effect("saves a copy of each pasted attachment the agent can open, at a path that follows its bytes", () =>
+  it.effect("names the stored, read-only file of each pasted attachment read back from the blob store", () =>
     Effect.gen(function* () {
-      const message = SessionMessage.User.make({
-        id: SessionMessage.ID.make("msg_media_copy"),
-        type: "user",
-        text: "look",
-        files: [attachment("../shot.png"), attachment("notes.txt", Buffer.from("text"), "text/plain")],
-        time: { created },
+      yield* seedSession()
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const store = yield* SessionStore.Service
+      const blobs = yield* BlobStore.Service
+      const id = SessionMessage.ID.make("msg_media_path")
+      yield* inbox.admit({
+        id,
+        sessionID,
+        item: {
+          type: "user",
+          payload: {
+            text: "look",
+            files: [attachment("shot.png"), attachment("notes.txt", Buffer.from("t"), "text/plain")],
+          },
+          delivery: "steer",
+        },
       })
-      const tmp = (yield* Global.Service).tmp
-      const first = yield* SessionBlob.attachmentPaths({ tmp, sessionID, messages: [message] })
-      const second = yield* SessionBlob.attachmentPaths({ tmp, sessionID, messages: [message] })
-      const [image, text] = message.files as SessionStored.File[]
-      const saved = first.get(image as never)
-      expect(saved).toBeDefined()
-      expect(path.basename(saved!)).toBe("shot.png")
-      expect(second.get(image as never)).toBe(saved)
-      expect(first.has(text as never)).toBe(false)
-      expect(yield* Effect.promise(() => fs.readFile(saved!))).toEqual(png)
-    }).pipe(Effect.provide(Global.layerWith({}))),
+      yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
+      const message = (yield* store.message(id))!.message
+      const paths = SessionBlob.attachmentPaths(blobs, [message])
+      const [image, text] = (message.type === "user" ? message.files : undefined) as FileAttachment[]
+      const stored = blobs.path(SessionBlob.hashBytes(png))
+      expect(paths.get(image!)).toBe(stored)
+      expect(paths.has(text!)).toBe(false)
+      expect((yield* Effect.promise(() => fs.stat(stored))).mode & 0o222).toBe(0)
+    }).pipe(Effect.provide(mediaBlob)),
   )
 
   it.effect("deletes reverted messages' blob refs and the blobs only they referenced", () =>

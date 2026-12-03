@@ -65,10 +65,33 @@ const directoryAttachment = (file: FileAttachment): TextPart => ({
 /** Where a pasted attachment's copy is, by attachment; see {@link SessionBlob.attachmentPaths}. */
 export type AttachmentPaths = ReadonlyMap<FileAttachment, string>
 
+const extensions: Record<string, string> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/gif": ".gif",
+  "image/webp": ".webp",
+  "application/pdf": ".pdf",
+}
+
+const label = (file: FileAttachment) => (file.name === undefined ? "" : ` "${file.name}"`)
+
+/** The stored file has no extension, so a copy to edit should get the one its type has. */
+const extensionOf = (file: FileAttachment) => {
+  const named = file.name === undefined ? "" : (/\.[A-Za-z0-9]{1,8}$/.exec(file.name)?.[0] ?? "")
+  return named || extensions[file.mime] || ""
+}
+
+const copyHint = (file: FileAttachment) => {
+  const extension = extensionOf(file)
+  return extension === ""
+    ? "Copy it to a writable path before editing or moving it."
+    : `Copy it to a writable path ending in ${extension} before editing or moving it.`
+}
+
 // Says nothing about the media being visible: a model without image or PDF input gets an error in its place.
 const savedAt = (file: FileAttachment, path: string) =>
   TextPart.make(
-    `The attached file${file.name === undefined ? "" : ` "${file.name}"`} is also saved at "${path}". Use this path when a task needs the file itself, for example to edit or copy it.`,
+    `The attached file${label(file)} is also saved, read-only, at "${path}" (${file.mime}). ${copyHint(file)}`,
   )
 
 const attachmentContent = (file: FileAttachment, paths?: AttachmentPaths): Array<TextPart | MediaPart> => {
@@ -84,7 +107,7 @@ const attachmentContent = (file: FileAttachment, paths?: AttachmentPaths): Array
   if (saved !== undefined)
     return [
       TextPart.make(
-        `Attached file${file.name === undefined ? "" : ` "${file.name}"`} (${file.mime}) is saved at "${saved}".`,
+        `File${label(file)} (${file.mime}) is saved, read-only, at "${saved}". Read it with your file tools when you need its contents. ${copyHint(file)}`,
       ),
     ]
   return []

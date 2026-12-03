@@ -1,8 +1,7 @@
 export * as SessionBlob from "./blob.js"
 
 import { createHash } from "node:crypto"
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises"
-import path from "node:path"
+import { readFile, stat } from "node:fs/promises"
 import { and, eq, exists, gte, inArray, notExists, type SQL, sql } from "drizzle-orm"
 import { Cause, Context, Effect, Option, Schema } from "effect"
 import { map } from "effect/Array"
@@ -125,15 +124,19 @@ function rewriteInbox(row: InboxRow, file: (file: SessionStored.File) => Session
  * otherwise be read from disk and encoded again each time. Bytes under a hash never change, so entries never go stale.
  */
 const cache = new Map<string, string>()
+/** The other way round, so the request builder can name the stored file of an attachment it only has bytes for. */
+const hashes = new Map<string, string>()
 const CACHE_LIMIT = 64 * 1024 * 1024
 const cached = { size: 0 }
 
 function remember(hash: string, data: string) {
   cache.set(hash, data)
+  hashes.set(data, hash)
   cached.size += data.length
   for (const [oldest, value] of cache) {
     if (cached.size <= CACHE_LIMIT) break
     cache.delete(oldest)
+    hashes.delete(value)
     cached.size -= value.length
   }
 }
@@ -227,9 +230,7 @@ export const keepInboxRefs = Effect.fnUntraced(function* (db: DatabaseService, r
 })
 
 /** A blob row that some message or inbox row links to. */
-const referenced = exists(
-  sql`(select 1 from ${BlobRefTable} where ${BlobRefTable.blob_id} = ${BlobV2Table.id})`,
-)
+const referenced = exists(sql`(select 1 from ${BlobRefTable} where ${BlobRefTable.blob_id} = ${BlobV2Table.id})`)
 
 const loadMeta = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlySet<string>) {
   const meta = new Map<string, Meta>()
@@ -644,64 +645,20 @@ export const releaseFrom = (db: DatabaseService, sessionID: SessionSchema.ID, se
 export const releaseSession = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   release(db, eq(BlobRefTable.session_id, sessionID))
 
-const EXTENSIONS: Record<string, string> = {
-  "image/png": ".png",
-  "image/jpeg": ".jpg",
-  "image/gif": ".gif",
-  "image/webp": ".webp",
-  "application/pdf": ".pdf",
-}
-
-/** The file name a copy is saved under: the attachment's own name without folders, or one from its type. */
-function copyName(file: FileAttachment) {
-  const name = file.name === undefined ? "" : path.basename(file.name.replaceAll("\\", "/")).replace(/[\u0000-\u001f]/g, "")
-  if (name !== "" && name !== "." && name !== "..") return name
-  return `attachment${EXTENSIONS[file.mime] ?? ""}`
-}
-
 /**
- * A copy of each attachment the user sent as bytes, which the agent's tools can open: `<tmp>/attachments/<session>/
- * <digest>/<name>`. The shared blob file is never handed out, since editing it in place would change those bytes for
- * every session. The path follows the bytes, so it's the same on every step and the copy is written only once.
+ * The stored, read-only file of each user attachment that was read back from the blob store, by attachment, for the
+ * request builder to name. The same bytes always give the same path, so it's stable across steps. Attachments whose
+ * bytes are only inline in their row have no stored file and get no path.
  */
-export const attachmentPaths = Effect.fnUntraced(function* (input: {
-  /** The server's temporary folder. */
-  readonly tmp: string
-  readonly sessionID: SessionSchema.ID
-  readonly messages: ReadonlyArray<SessionMessage.Info>
-}) {
+export function attachmentPaths(store: BlobStore.Interface, messages: ReadonlyArray<SessionMessage.Info>) {
   const paths = new Map<FileAttachment, string>()
-  const files = input.messages.flatMap((message) =>
-    message.type === "user"
-      ? (message.files ?? []).filter(
-          (file): file is FileAttachment => "data" in file && file.source.type === "inline" && !keptInline.has(file.mime),
-        )
-      : [],
-  )
-  yield* Effect.forEach(
-    files,
-    (file) => {
-      // Hashing the base64 text avoids decoding every attachment on every step; only a missing copy is decoded.
-      const digest = createHash("sha256").update(file.data).digest("hex").slice(0, 16)
-      const target = path.join(input.tmp, "attachments", input.sessionID, digest, copyName(file))
-      return Effect.promise(async () => {
-        const present = await stat(target).then(
-          () => true,
-          () => false,
-        )
-        if (!present) {
-          await mkdir(path.dirname(target), { recursive: true })
-          const part = `${target}.${digest}.part`
-          await writeFile(part, Buffer.from(file.data, "base64"), { mode: 0o600 })
-          await rename(part, target)
-        }
-        return target
-      }).pipe(
-        Effect.map((saved) => paths.set(file, saved)),
-        Effect.catchCause((cause) => Effect.logWarning("could not save an attachment copy", { cause })),
-      )
-    },
-    { concurrency: 4, discard: true },
-  )
+  for (const message of messages) {
+    if (message.type !== "user") continue
+    for (const file of message.files ?? []) {
+      if (!("data" in file) || file.source.type !== "inline" || keptInline.has(file.mime)) continue
+      const hash = hashes.get(file.data)
+      if (hash !== undefined) paths.set(file, store.path(hash))
+    }
+  }
   return paths
-})
+}

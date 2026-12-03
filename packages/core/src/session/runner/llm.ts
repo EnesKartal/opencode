@@ -21,7 +21,6 @@ import { Job } from "../../job.js"
 import { SessionHistory } from "../history.js"
 import { SessionBlob } from "../blob.js"
 import { BlobStore } from "../../blob-store.js"
-import { Global } from "@opencode/util/global"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionModelTransport } from "../model-transport.js"
 import { SessionMessage } from "../message.js"
@@ -67,7 +66,6 @@ const layer = Layer.effect(
     const steps = yield* SessionStep.make
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
-    const global = yield* Global.Service
     const blobs = yield* BlobStore.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
@@ -274,7 +272,7 @@ const layer = Layer.effect(
           messages: loaded.messages,
           attachmentPaths:
             blobs.supported && (yield* flags.enabled("media_blob"))
-              ? yield* SessionBlob.attachmentPaths({ tmp: global.tmp, sessionID, messages: loaded.messages })
+              ? SessionBlob.attachmentPaths(blobs, loaded.messages)
               : undefined,
         })
         const prepared = yield* context.request
@@ -490,7 +488,6 @@ export const node = makeLocationNode({
     PersistentPty.node,
     ToolOutput.node,
     Database.node,
-    Global.node,
     BlobStore.node,
   ],
 })

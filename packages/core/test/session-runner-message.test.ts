@@ -404,8 +404,8 @@ Earlier work
     // Keyed by the attachments the message holds, as the runner passes them.
     const [held, heldSheet] = message.files as FileAttachment[]
     const paths = new Map([
-      [held!, "/tmp/attachments/ses/abc/cat.png"],
-      [heldSheet!, "/tmp/attachments/ses/def/data.xls"],
+      [held!, "/data/blobs/abc"],
+      [heldSheet!, "/data/blobs/def"],
     ])
 
     expect(toLLMMessages([message], model, undefined, paths)).toEqual([
@@ -415,11 +415,11 @@ Earlier work
         content: [
           TextPart.make("Look"),
           TextPart.make(
-            'The attached file "cat.png" is also saved at "/tmp/attachments/ses/abc/cat.png". Use this path when a task needs the file itself, for example to edit or copy it.',
+            'The attached file "cat.png" is also saved, read-only, at "/data/blobs/abc" (image/png). Copy it to a writable path ending in .png before editing or moving it.',
           ),
           { type: "media", media: Media.base64(Base64.make("aGVsbG8="), "image/png"), filename: "cat.png" },
           TextPart.make(
-            'Attached file "data.xls" (application/vnd.ms-excel) is saved at "/tmp/attachments/ses/def/data.xls".',
+            'File "data.xls" (application/vnd.ms-excel) is saved, read-only, at "/data/blobs/def". Read it with your file tools when you need its contents. Copy it to a writable path ending in .xls before editing or moving it.',
           ),
         ],
       }),

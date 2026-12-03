@@ -107,6 +107,18 @@ const layer = Layer.effect(
     const missing = (id: string) => new NotFoundError({ id, message: `Blob not found: ${id}` })
     const readFile = (target: string, range: Range) =>
       fs.stream(target, { offset: range.offset, bytesToRead: range.length })
+    // Stored files are read-only, so a tool handed one can't change bytes other blobs share by editing it in place.
+    // Windows won't delete or replace a read-only file, so it's made writable again first.
+    const unlink = (target: string) =>
+      fs.chmod(target, 0o600).pipe(Effect.ignore, Effect.andThen(fs.remove(target, { force: true })), Effect.ignore)
+    // A file already there has the same bytes, so the new one is dropped rather than renamed over it.
+    const publish = (part: string, hash: string) =>
+      Effect.gen(function* () {
+        if (yield* fs.exists(file(hash)).pipe(Effect.orElseSucceed(() => false)))
+          return yield* fs.remove(part, { force: true })
+        yield* fs.chmod(part, 0o400)
+        yield* fs.rename(part, file(hash))
+      })
 
     const find = Effect.fnUntraced(function* (id: ID) {
       const row = yield* db.select().from(BlobV2Table).where(eq(BlobV2Table.id, id)).get().pipe(Effect.orDie)
@@ -209,7 +221,7 @@ const layer = Layer.effect(
               .where(eq(BlobV2Table.hash, removed.hash))
               .limit(1)
               .get()
-            if (shared === undefined) yield* fs.remove(file(removed.hash), { force: true }).pipe(Effect.ignore)
+            if (shared === undefined) yield* unlink(file(removed.hash))
           }),
         )
         .pipe(Effect.catch((error) => (error instanceof NotFoundError ? Effect.fail(error) : Effect.die(error))))
@@ -264,12 +276,12 @@ const layer = Layer.effect(
         time_created: now,
         time_updated: now,
       }
-      // The row and the file land together; renaming over a file with the same bytes changes nothing.
+      // The row and the file land together.
       yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
             yield* tx.insert(BlobV2Table).values(row).run()
-            yield* fs.rename(part, file(written.hash))
+            yield* publish(part, written.hash)
           }),
         )
         .pipe(Effect.mapError(unavailable))
@@ -278,7 +290,9 @@ const layer = Layer.effect(
 
     const stage = Effect.fn("BlobStore.stage")(function* (bytes: Uint8Array) {
       const hash = createHash("sha256").update(bytes).digest("hex")
-      if (yield* fs.exists(file(hash)).pipe(Effect.orElseSucceed(() => false))) return hash
+      // Files stored before they were made read-only become so here, before a session hands their path out.
+      if (yield* fs.exists(file(hash)).pipe(Effect.orElseSucceed(() => false)))
+        return yield* fs.chmod(file(hash), 0o400).pipe(Effect.ignore, Effect.as(hash))
       const part = path.join(directory, ID.create() + ".part")
       const unavailable = (cause: unknown) =>
         new UnavailableError({ message: `Could not store blob bytes ${hash}: ${String(cause)}` })
@@ -290,7 +304,7 @@ const layer = Layer.effect(
           yield* handle.sync.pipe(Effect.mapError(unavailable))
         }),
       ).pipe(Effect.onError(() => fs.remove(part, { force: true }).pipe(Effect.ignore)))
-      yield* fs.rename(part, file(hash)).pipe(Effect.mapError(unavailable))
+      yield* publish(part, hash).pipe(Effect.mapError(unavailable))
       return hash
     })
 
@@ -318,7 +332,7 @@ const layer = Layer.effect(
                   .where(eq(BlobV2Table.hash, hash))
                   .limit(1)
                   .get()
-                if (named === undefined) yield* fs.remove(file(hash), { force: true }).pipe(Effect.ignore)
+                if (named === undefined) yield* unlink(file(hash))
               }),
             )
             .pipe(Effect.ignore),
