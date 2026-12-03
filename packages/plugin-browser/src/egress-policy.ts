@@ -55,11 +55,19 @@ const METADATA_HOSTS: ReadonlySet<string> = new Set([
   "metadata.platformequinix.com",
 ])
 
+export type AllowedOriginRule = {
+  readonly kind: "exact" | "wildcard"
+  readonly host: string
+  readonly port?: number
+}
+
 export interface AttachmentPolicyOptions {
   /** Server-owned local ports (such as the OpenCode HTTP API itself) that page traffic must never reach. */
   readonly reservedLocalPorts?: () => ReadonlySet<number>
   /** Explicit server policy permitting non-management private/RFC1918/ULA LAN targets. Default false. */
   readonly allowPrivateLan?: boolean
+  /** Explicit additional origins or host patterns allowed for loopback and private-LAN targets. */
+  readonly allowedOrigins?: readonly string[]
   /** Custom DNS resolver (tests). Defaults to Node's `dns.lookup(host, { all: true, verbatim: true })`. */
   readonly resolve?: Resolver
 }
@@ -71,14 +79,29 @@ export function readAllowPrivateLanEnv(env: Readonly<Record<string, string | und
   return value === "1" || value === "true" || value === "yes"
 }
 
+export function readAllowedOriginsEnv(env: Readonly<Record<string, string | undefined>> = process.env) {
+  const raw = env.OPENCODE_BROWSER_ALLOWED_ORIGINS?.trim()
+  if (!raw) return []
+  return raw
+    .split(/[\s,]+/u)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+}
+
 export function makePolicy(options: AttachmentPolicyOptions = {}) {
   const granted = new Map<string, Set<number>>()
   const allowPrivateLan = options.allowPrivateLan ?? readAllowPrivateLanEnv()
   const reservedLocalPorts = options.reservedLocalPorts ?? (() => new Set<number>())
+  const allowedRules = (options.allowedOrigins ?? readAllowedOriginsEnv())
+    .map(parseAllowedOrigin)
+    .filter((rule): rule is AllowedOriginRule => rule !== undefined)
 
   const isReservedPort = (port: number) => BLOCKED_MANAGEMENT_PORTS.has(port) || reservedLocalPorts().has(port)
 
   const isGranted = (host: string, port: number) => granted.get(normalizeHost(host))?.has(port) ?? false
+
+  const isConfiguredOrigin = (host: string, port: number) =>
+    allowedRules.some((rule) => matchesAllowedOrigin(rule, host, port))
 
   return {
     /**
@@ -132,13 +155,13 @@ export function makePolicy(options: AttachmentPolicyOptions = {}) {
             reason: `Access to protected local management port ${port} is blocked by egress policy.`,
           }
         }
-        if (isLoopbackHostName(normalized) || isGranted(normalized, port)) {
+        if (isLoopbackHostName(normalized) || isGranted(normalized, port) || isConfiguredOrigin(normalized, port)) {
           return { allowed: true, addressClass: cls }
         }
         return {
           allowed: false,
           addressClass: cls,
-          reason: `Blocked DNS rebinding: non-loopback host "${normalized}" resolved to loopback address ${address}.`,
+          reason: `Blocked DNS rebinding: non-loopback host "${normalized}" resolved to loopback address ${address}. Allow it via experimental.browser_tunnel_allowed_origins or OPENCODE_BROWSER_ALLOWED_ORIGINS if intentional.`,
         }
       }
       if (cls === "private") {
@@ -149,13 +172,13 @@ export function makePolicy(options: AttachmentPolicyOptions = {}) {
             reason: `Access to protected private management port ${port} is blocked by egress policy.`,
           }
         }
-        if (allowPrivateLan || isGranted(normalized, port)) {
+        if (allowPrivateLan || isGranted(normalized, port) || isConfiguredOrigin(normalized, port)) {
           return { allowed: true, addressClass: cls }
         }
         return {
           allowed: false,
           addressClass: cls,
-          reason: `Access to private network target ${normalized}:${port} (${address}) is blocked by egress policy.`,
+          reason: `Access to private network target ${normalized}:${port} (${address}) is blocked by egress policy. Allow it via experimental.browser_tunnel_allowed_origins or OPENCODE_BROWSER_ALLOWED_ORIGINS if intentional.`,
         }
       }
       return { allowed: true, addressClass: "public" }
@@ -272,6 +295,100 @@ export function isLoopbackHostName(host: string) {
   if (normalized === "localhost" || normalized.endsWith(".localhost")) return true
   const literal = parseIpLiteral(normalized)
   return literal !== undefined && classifyIp(literal.address) === "loopback"
+}
+
+const ALLOWED_SCHEMES: ReadonlySet<string> = new Set(["http:", "https:", "ws:", "wss:"])
+const HOST_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/u
+
+/**
+ * Parses an explicit allowlist entry into a normalized host/port rule.
+ * Accepts full origins ("http://assets.dev.example:3001", "https://assets.dev.example"),
+ * host[:port] ("assets.dev.example:3001", "assets.dev.example", "[::1]:3001"), and
+ * subdomain wildcards ("*.dev.example", "*.dev.example:3001", "http://*.dev.example:3001").
+ * Rejects bare "*", metadata/reserved targets, invalid ports, and management ports.
+ */
+export function parseAllowedOrigin(input: string): AllowedOriginRule | undefined {
+  const trimmed = input.trim()
+  if (!trimmed) return undefined
+  const extracted = extractOriginHostAndPort(trimmed)
+  if (!extracted) return undefined
+  if (extracted.port !== undefined) {
+    if (!Number.isInteger(extracted.port) || extracted.port < 1 || extracted.port > 65_535) return undefined
+    if (BLOCKED_MANAGEMENT_PORTS.has(extracted.port)) return undefined
+  }
+  const normalized = normalizeHost(extracted.host)
+  if (!normalized) return undefined
+  if (normalized.startsWith("*.")) {
+    const suffix = normalized.slice(2)
+    if (!suffix || suffix.includes("*") || !HOST_LABEL_PATTERN.test(suffix)) return undefined
+    if (parseIpLiteral(suffix) !== undefined || isMetadataHost(suffix)) return undefined
+    return extracted.port === undefined
+      ? { kind: "wildcard", host: suffix }
+      : { kind: "wildcard", host: suffix, port: extracted.port }
+  }
+  if (normalized.includes("*") || isMetadataHost(normalized)) return undefined
+  const literal = parseIpLiteral(normalized)
+  if (literal) {
+    const cls = classifyIp(literal.address)
+    if (cls === "metadata" || cls === "reserved") return undefined
+    return extracted.port === undefined
+      ? { kind: "exact", host: literal.address }
+      : { kind: "exact", host: literal.address, port: extracted.port }
+  }
+  if (!HOST_LABEL_PATTERN.test(normalized)) return undefined
+  return extracted.port === undefined
+    ? { kind: "exact", host: normalized }
+    : { kind: "exact", host: normalized, port: extracted.port }
+}
+
+function extractOriginHostAndPort(trimmed: string): { readonly host: string; readonly port?: number } | undefined {
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):\/\/(.+)$/iu.exec(trimmed)
+  if (schemeMatch) {
+    const scheme = `${schemeMatch[1].toLowerCase()}:`
+    if (!ALLOWED_SCHEMES.has(scheme)) return undefined
+    const authority = schemeMatch[2].split(/[/?#]/u, 1)[0] ?? ""
+    if (!authority || authority.includes("@")) return undefined
+    const parsed = splitHostPort(authority)
+    if (!parsed) return undefined
+    const defaultPort = scheme === "https:" || scheme === "wss:" ? 443 : 80
+    return { host: parsed.host, port: parsed.port ?? defaultPort }
+  }
+  if (trimmed.includes("/") || trimmed.includes("@")) return undefined
+  return splitHostPort(trimmed)
+}
+
+function splitHostPort(authority: string): { readonly host: string; readonly port?: number } | undefined {
+  if (authority.startsWith("[")) {
+    const close = authority.indexOf("]")
+    if (close < 2) return undefined
+    const host = authority.slice(1, close)
+    const rest = authority.slice(close + 1)
+    if (!rest) return { host }
+    if (!rest.startsWith(":")) return undefined
+    const port = parsePort(rest.slice(1))
+    if (port === undefined) return undefined
+    return { host, port }
+  }
+  const firstColon = authority.indexOf(":")
+  const lastColon = authority.lastIndexOf(":")
+  if (firstColon < 0) return { host: authority }
+  // Bare IPv6 literal without brackets or port (e.g. "::1" or "fd00::1").
+  if (firstColon !== lastColon) return { host: authority }
+  const port = parsePort(authority.slice(lastColon + 1))
+  if (port === undefined) return undefined
+  return { host: authority.slice(0, lastColon), port }
+}
+
+function parsePort(raw: string): number | undefined {
+  if (!/^\d+$/u.test(raw)) return undefined
+  const value = Number(raw)
+  return Number.isInteger(value) && value >= 1 && value <= 65_535 ? value : undefined
+}
+
+function matchesAllowedOrigin(rule: AllowedOriginRule, normalizedHost: string, port: number) {
+  if (rule.port !== undefined && rule.port !== port) return false
+  if (rule.kind === "exact") return normalizedHost === rule.host
+  return normalizedHost.endsWith(`.${rule.host}`)
 }
 
 /**

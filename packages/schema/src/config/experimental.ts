@@ -25,6 +25,10 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
           : `${description} Defaults to on in local and dev builds and off in releases.`,
     }),
   ),
+  browser_tunnel_allowed_origins: Schema.String.pipe(Schema.Array, optional).annotate({
+    description:
+      'Additional origins or host patterns allowed by the experimental browser stream tunnel for loopback and private-LAN targets (for example "http://assets.dev.example:3001", "assets.dev.example:3001", "assets.dev.example", or "*.dev.example"). Cloud metadata addresses, protected management ports, and OpenCode\'s own local ports remain blocked.',
+  }),
   video_generate: Schema.Union([
     Schema.Boolean,
     Schema.Struct({

@@ -283,10 +283,20 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
   const context = Context.pick(...nodes.map((node) => node.service))(yield* Effect.context<Requirements>())
   const gateway = Context.get(context, BrowserTunnelGateway.Service)
   const flags = Context.get(context, Flag.Service)
+  const config = Context.get(context, Config.Service)
+  const allowedOrigins = config
+    .entries()
+    .pipe(
+      Effect.map((entries) =>
+        entries.flatMap((entry) =>
+          entry.type === "document" ? (entry.info.experimental?.browser_tunnel_allowed_origins ?? []) : [],
+        ),
+      ),
+    )
   const browserContext = Context.add(
     context,
     BrowserTunnelHost.Reference,
-    gateway.hostForLocation(flags.enabled("browser_stream_tunnel")),
+    gateway.hostForLocation(flags.enabled("browser_stream_tunnel"), allowedOrigins),
   )
   const resolve = (plugins: readonly InternalPlugin[]) =>
     plugins.map(

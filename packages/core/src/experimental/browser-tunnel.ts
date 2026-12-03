@@ -37,7 +37,10 @@ export interface Interface {
   readonly addReservedLocalPort: (port: number) => Effect.Effect<void>
   readonly removeReservedLocalPort: (port: number) => Effect.Effect<void>
   readonly reservedLocalPorts: () => ReadonlySet<number>
-  readonly hostForLocation: (enabled: Effect.Effect<boolean>) => BrowserTunnelHost.Interface
+  readonly hostForLocation: (
+    enabled: Effect.Effect<boolean>,
+    allowedOrigins?: Effect.Effect<readonly string[]>,
+  ) => BrowserTunnelHost.Interface
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/BrowserTunnelGateway") {}
@@ -144,8 +147,9 @@ export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
           reservedPorts.delete(port)
         }),
       reservedLocalPorts: () => reservedPorts,
-      hostForLocation: (enabled) => ({
+      hostForLocation: (enabled, allowedOrigins) => ({
         enabled,
+        ...(allowedOrigins === undefined ? {} : { allowedOrigins }),
         reservedLocalPorts: () => reservedPorts,
         issueTicket: (binding) => issueTicket(binding).pipe(Effect.orDie),
         revokeAttachment,

@@ -66,7 +66,7 @@ const echoServer = Effect.acquireRelease(
   (listener) => Effect.sync(() => listener.stop(true)),
 )
 
-const bootServer = (enabled = true) =>
+const bootServer = (enabled = true, allowedOrigins?: readonly string[]) =>
   Effect.gen(function* () {
     const directory = (yield* tmpdirScoped("opencode-browser-tunnel-")).path
     const server = yield* ServerProcess.start<never, never>({
@@ -80,7 +80,12 @@ const bootServer = (enabled = true) =>
       config: {
         directory,
         project: false,
-        content: JSON.stringify({ experimental: { browser_stream_tunnel: enabled } }),
+        content: JSON.stringify({
+          experimental: {
+            browser_stream_tunnel: enabled,
+            ...(allowedOrigins === undefined ? {} : { browser_tunnel_allowed_origins: allowedOrigins }),
+          },
+        }),
       },
     })
     const base = HttpServer.formatAddress(server.address)
@@ -244,6 +249,43 @@ it.live(
       const response = yield* env.rpc["tunnel.read"](tunnel, options)
       expect(Buffer.from(response.data).toString()).toBe("x")
       yield* env.rpc["tunnel.close"](tunnel, options)
+      yield* Fiber.interrupt(att.attachFiber)
+    }),
+  20_000,
+)
+
+it.live(
+  "threads experimental.browser_tunnel_allowed_origins from config into the attachment egress policy",
+  () =>
+    Effect.gen(function* () {
+      const env = yield* bootServer(true, ["http://192.168.250.250:3001"])
+      const attachment = { sessionID: env.sessionID, connectionID: "conn_allowed_origins" }
+      const options = { location: env.location }
+      const att = yield* attachBrowser(env, attachment.connectionID)
+      expect(att.capabilities).toContain(BrowserTunnelHost.STREAM_CAPABILITY)
+
+      // Unlisted private port is still rejected immediately by egress policy.
+      const blocked = yield* env.rpc["tunnel.open"](
+        { ...attachment, target: { host: "192.168.250.250", port: 3002 } },
+        options,
+      ).pipe(Effect.flip)
+      expect(blocked.message).toContain("blocked by egress policy")
+
+      // Reserved management port stays blocked even on an allowed host.
+      const blockedMgmt = yield* env.rpc["tunnel.open"](
+        { ...attachment, target: { host: "192.168.250.250", port: 22 } },
+        options,
+      ).pipe(Effect.flip)
+      expect(blockedMgmt.message).toContain("blocked by egress policy")
+
+      // Configured private origin passes egress policy (may time out or fail to dial if unreachable, never POLICY_DENIED).
+      const allowedAttempt = yield* env.rpc["tunnel.open"](
+        { ...attachment, target: { host: "192.168.250.250", port: 3001 } },
+        options,
+      ).pipe(Effect.timeoutOption("300 millis"), Effect.result)
+      if (allowedAttempt._tag === "Failure") {
+        expect(allowedAttempt.failure.message).not.toContain("blocked by egress policy")
+      }
       yield* Fiber.interrupt(att.attachFiber)
     }),
   20_000,

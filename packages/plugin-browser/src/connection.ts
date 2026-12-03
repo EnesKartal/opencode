@@ -275,6 +275,11 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
           const streamEnabled = tunnelHost
             ? yield* tunnelHost.enabled.pipe(Effect.orElseSucceed(() => false))
             : false
+          const configuredOrigins =
+            streamEnabled && tunnelHost?.allowedOrigins
+              ? yield* tunnelHost.allowedOrigins.pipe(Effect.orElseSucceed(() => [] as readonly string[]))
+              : []
+          const allowedOrigins = [...EgressPolicy.readAllowedOriginsEnv(), ...configuredOrigins]
           return yield* Effect.acquireUseRelease(
             lock.withPermit(
               Effect.suspend(() => {
@@ -283,7 +288,10 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
                 const attempt = BrowserMachine.selectNextAttempt(machine.state)
                 const policy =
                   streamEnabled && tunnelHost
-                    ? EgressPolicy.makePolicy({ reservedLocalPorts: tunnelHost.reservedLocalPorts })
+                    ? EgressPolicy.makePolicy({
+                        reservedLocalPorts: tunnelHost.reservedLocalPorts,
+                        allowedOrigins,
+                      })
                     : undefined
                 const attachment: Attachment = {
                   sessionID: input.sessionID,

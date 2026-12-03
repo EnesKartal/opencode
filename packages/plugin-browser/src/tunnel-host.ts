@@ -46,6 +46,7 @@ export interface IssuedTicket {
  */
 export interface Interface {
   readonly enabled: Effect.Effect<boolean>
+  readonly allowedOrigins?: Effect.Effect<readonly string[]>
   readonly reservedLocalPorts: () => ReadonlySet<number>
   readonly issueTicket: (binding: TicketBinding) => Effect.Effect<IssuedTicket>
   readonly revokeAttachment: (sessionID: Session.ID, connectionID: string, generation: number) => Effect.Effect<void>

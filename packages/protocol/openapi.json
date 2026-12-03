@@ -20125,6 +20125,12 @@
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
+              "browser_tunnel_allowed_origins": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
               "video_generate": {
                 "anyOf": [
                   {
