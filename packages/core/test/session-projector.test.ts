@@ -1682,16 +1682,18 @@ describe("SessionProjector", () => {
       expect(paths.get(image!)).toBe(stored)
       expect(paths.has(text!)).toBe(false)
       expect((yield* Effect.promise(() => fs.stat(stored))).mode & 0o222).toBe(0)
-      // The path follows the bytes, not the cache: bytes that never went through it still get the same one.
+      // The path follows the bytes, not the cache: stored bytes no read went through still get theirs.
+      const other = Buffer.from("never hydrated")
+      const otherPath = blobs.path(yield* blobs.stage(other))
       const fresh = SessionMessage.User.make({
         id,
         type: "user",
         text: "look",
-        files: [attachment("again.png")],
+        files: [attachment("other.bin", other, "application/octet-stream")],
         time: { created },
       })
       const [again] = fresh.files as FileAttachment[]
-      expect(SessionBlob.attachmentPaths(blobs, [fresh]).get(again!)).toBe(stored)
+      expect(SessionBlob.attachmentPaths(blobs, [fresh]).get(again!)).toBe(otherPath)
     }).pipe(Effect.provide(mediaBlob)),
   )
 
