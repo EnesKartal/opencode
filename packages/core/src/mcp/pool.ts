@@ -423,7 +423,7 @@ export const layer = Layer.effect(
           return live()?.prompts
         },
         get skills() {
-          return live()?.skills
+          return live()?.skills ?? McpConnection.pending
         },
         start: Effect.gen(function* () {
           if (

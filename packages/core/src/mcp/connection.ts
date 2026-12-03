@@ -12,6 +12,11 @@ import type { McpTarget } from "./target.js"
 
 export type Failure = Extract<Mcp.Status, { readonly status: "failed" | "needs_auth" }>
 
+/** A catalog a connection lists after connecting: pending until a listing succeeds, then the last one that did. */
+export type Listing<A> = { readonly _tag: "Pending" } | { readonly _tag: "Listed"; readonly items: ReadonlyArray<A> }
+
+export const pending: Listing<never> = { _tag: "Pending" }
+
 /** The catalogs a server can change, in the order a teardown announces them. */
 export const KINDS = ["tools", "resources", "prompts", "skills"] as const
 export type Kind = (typeof KINDS)[number]
@@ -23,7 +28,7 @@ export type Kind = (typeof KINDS)[number]
 export interface Snapshot {
   readonly tools: ReadonlyArray<McpClient.Tool> | undefined
   readonly instructions: string | undefined
-  readonly skills: ReadonlyArray<McpClient.Skill> | undefined
+  readonly skills: Listing<McpClient.Skill>
 }
 
 export interface Events {
@@ -112,8 +117,8 @@ export interface Connection {
   /** The server's tool list as listed. Each refresh replaces the array. */
   readonly tools: ReadonlyArray<McpClient.Tool> | undefined
   readonly prompts: ReadonlyArray<McpClient.Prompt> | undefined
-  /** The server's skill entries as listed, when it offers MCP Skills. Each refresh replaces the array. */
-  readonly skills: ReadonlyArray<McpClient.Skill> | undefined
+  /** The server's skill entries, pending until a live connection lists them. Each refresh replaces the listing. */
+  readonly skills: Listing<McpClient.Skill>
   /** Connects and lists tools; a failure is reported through `failed`. */
   readonly start: Effect.Effect<void>
   readonly stop: Effect.Effect<void>
@@ -134,7 +139,7 @@ interface Connected {
   readonly client: McpClient.Connection
   readonly tools: ReadonlyArray<McpClient.Tool>
   readonly prompts: ReadonlyArray<McpClient.Prompt>
-  readonly skills: ReadonlyArray<McpClient.Skill>
+  readonly skills: Listing<McpClient.Skill>
 }
 
 // A connection exists only once it is connected: until then an attempt owns its scope, so no exit leaves it open.
@@ -150,7 +155,7 @@ export const invalid = (events: Events, error: McpError.InvalidConfigError): Con
   client: undefined,
   tools: undefined,
   prompts: undefined,
-  skills: undefined,
+  skills: pending,
   start: events.connecting.pipe(
     Effect.andThen(events.failed({ status: "failed", error: error.message }, false)),
     Effect.ensuring(events.settled),
@@ -199,8 +204,12 @@ export function make(input: Input): Connection {
   const refreshSkills = (client: McpClient.Connection) =>
     client.skills
       ? client.skills.list().pipe(
-          Effect.map((skills) => update(client, { skills })),
+          Effect.map((items) => update(client, { skills: { _tag: "Listed", items } })),
           Effect.andThen(input.events.changed("skills")),
+          // A failed refresh keeps the listing as it was: the last list, or pending.
+          Effect.catch((error) =>
+            Effect.logWarning("mcp skills list failed", { server: input.spec.name, error: error.message }),
+          ),
         )
       : Effect.void
 
@@ -306,7 +315,8 @@ export function make(input: Input): Connection {
                   client: opened.client,
                   tools: opened.tools,
                   prompts: [],
-                  skills: [],
+                  // A server without MCP Skills has listed all it ever will.
+                  skills: opened.client.skills ? pending : { _tag: "Listed", items: [] },
                 }
                 // In the same step as the state, so no interruption can leave a live client unwatched.
                 watch(opened.client)
@@ -367,7 +377,7 @@ export function make(input: Input): Connection {
       return current()?.prompts
     },
     get skills() {
-      return current()?.skills
+      return current()?.skills ?? pending
     },
     start,
     stop,
