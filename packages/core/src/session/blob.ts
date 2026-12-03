@@ -1,6 +1,7 @@
 export * as SessionBlob from "./blob.js"
 
 import { createHash } from "node:crypto"
+import { existsSync } from "node:fs"
 import { readFile, stat } from "node:fs/promises"
 import { and, eq, exists, gte, inArray, notExists, type SQL, sql } from "drizzle-orm"
 import { Cause, Context, Effect, Option, Schema } from "effect"
@@ -648,7 +649,7 @@ export const releaseSession = (db: DatabaseService, sessionID: SessionSchema.ID)
 /**
  * The stored, read-only file of each user attachment that was read back from the blob store, by attachment, for the
  * request builder to name. The same bytes always give the same path, so it's stable across steps. Attachments whose
- * bytes are only inline in their row have no stored file and get no path.
+ * bytes were never stored have no file and get no path.
  */
 export function attachmentPaths(store: BlobStore.Interface, messages: ReadonlyArray<SessionMessage.Info>) {
   const paths = new Map<FileAttachment, string>()
@@ -656,8 +657,10 @@ export function attachmentPaths(store: BlobStore.Interface, messages: ReadonlyAr
     if (message.type !== "user") continue
     for (const file of message.files ?? []) {
       if (!("data" in file) || file.source.type !== "inline" || keptInline.has(file.mime)) continue
-      const hash = hashes.get(file.data)
-      if (hash !== undefined) paths.set(file, store.path(hash))
+      // Usually known from reading it back; a history too big for the cache hashes it again, so the line never
+      // comes and goes between steps.
+      const hash = hashes.get(file.data) ?? hashBytes(Buffer.from(file.data, "base64"))
+      if (hashes.has(file.data) || existsSync(store.path(hash))) paths.set(file, store.path(hash))
     }
   }
   return paths

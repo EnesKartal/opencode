@@ -9,25 +9,28 @@ import type { DatabaseMigration } from "../migration.js"
 
 /**
  * Session media move from the `blob` table, bytes inside SQLite, into the blob store: each image becomes a file
- * under its hash and one `blob_v2` row per session that uses it, and `blob_ref` links to those rows instead of hashes.
+ * under its hash and one `blob_v2` row per session that uses it, linked from `blob_ref_v2`. The old `blob` and
+ * `blob_ref` tables stay, emptied, because older builds opened on this database still release refs from them.
  * Files are only ever written, never removed, so a rerun after a failed commit finds everything it needs.
  */
 const migration: DatabaseMigration.Imperative = {
-  id: "20261203015228_session_media_blobs",
+  id: "20261203202930_session_media_blobs",
   up(tx) {
     return Effect.gen(function* () {
       const directory = path.join((yield* Global.Service).data, "blobs")
       yield* tx.run(`
-        CREATE TABLE \`__new_blob_ref\` (
+        CREATE TABLE \`blob_ref_v2\` (
           \`session_id\` text NOT NULL,
           \`message_id\` text NOT NULL,
           \`blob_id\` text NOT NULL,
           \`seq\` integer NOT NULL,
-          CONSTRAINT \`blob_ref_pk\` PRIMARY KEY(\`session_id\`, \`message_id\`, \`blob_id\`),
-          CONSTRAINT \`fk_blob_ref_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE,
-          CONSTRAINT \`fk_blob_ref_blob_id_blob_v2_id_fk\` FOREIGN KEY (\`blob_id\`) REFERENCES \`blob_v2\`(\`id\`) ON DELETE CASCADE
+          CONSTRAINT \`blob_ref_v2_pk\` PRIMARY KEY(\`session_id\`, \`message_id\`, \`blob_id\`),
+          CONSTRAINT \`fk_blob_ref_v2_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE,
+          CONSTRAINT \`fk_blob_ref_v2_blob_id_blob_v2_id_fk\` FOREIGN KEY (\`blob_id\`) REFERENCES \`blob_v2\`(\`id\`) ON DELETE CASCADE
         );
       `)
+      yield* tx.run(`CREATE INDEX \`blob_ref_v2_blob_idx\` ON \`blob_ref_v2\` (\`blob_id\`);`)
+      yield* tx.run(`CREATE INDEX \`blob_ref_v2_session_seq_idx\` ON \`blob_ref_v2\` (\`session_id\`,\`seq\`);`)
       const hashes = yield* tx.all<{ hash: string }>(
         sql`SELECT DISTINCT r.hash AS hash FROM blob_ref r JOIN blob b ON b.hash = r.hash`,
       )
@@ -69,7 +72,7 @@ const migration: DatabaseMigration.Imperative = {
                       VALUES (${id}, ${session_id}, ${hash}, ${blob.mime}, ${blob.bytes}, ${blob.width}, ${blob.height}, ${blob.time_created}, ${blob.time_created})`,
                   )
                   yield* tx.run(
-                    sql`INSERT INTO __new_blob_ref (session_id, message_id, blob_id, seq)
+                    sql`INSERT INTO blob_ref_v2 (session_id, message_id, blob_id, seq)
                       SELECT session_id, message_id, ${id}, seq FROM blob_ref WHERE session_id = ${session_id} AND hash = ${hash}`,
                   )
                 }),
@@ -78,12 +81,8 @@ const migration: DatabaseMigration.Imperative = {
           }),
         { discard: true },
       )
-      // The old refs go first: dropping `blob` while they still point at it would cascade through them.
-      yield* tx.run(`DROP TABLE \`blob_ref\`;`)
-      yield* tx.run(`DROP TABLE \`blob\`;`)
-      yield* tx.run(`ALTER TABLE \`__new_blob_ref\` RENAME TO \`blob_ref\`;`)
-      yield* tx.run(`CREATE INDEX \`blob_ref_blob_idx\` ON \`blob_ref\` (\`blob_id\`);`)
-      yield* tx.run(`CREATE INDEX \`blob_ref_session_seq_idx\` ON \`blob_ref\` (\`session_id\`,\`seq\`);`)
+      yield* tx.run(`DELETE FROM \`blob_ref\`;`)
+      yield* tx.run(`DELETE FROM \`blob\`;`)
     })
   },
 }

@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, index, primaryKey, real, uniqueIndex } from "drizzle-orm/sqlite-core"
+import { blob, sqliteTable, text, integer, index, primaryKey, real, uniqueIndex } from "drizzle-orm/sqlite-core"
 import { sql } from "drizzle-orm"
 import { directoryColumn, pathColumn } from "../database/path.js"
 import { ProjectTable } from "../project/sql.js"
@@ -186,11 +186,48 @@ export const InstructionStateTable = sqliteTable("instruction_state", {
 })
 
 /**
+ * The session media store before `blob_v2`, kept only so older builds opened on this database still run: they
+ * release refs from it on session delete, revert and inbox cancel whatever their flags say. Emptied by the upgrade.
+ */
+export const LegacyBlobTable = sqliteTable("blob", {
+  hash: text().primaryKey(),
+  mime: text().notNull(),
+  bytes: integer().notNull(),
+  width: integer(),
+  height: integer(),
+  data: blob({ mode: "buffer" }).notNull(),
+  time_created: integer()
+    .notNull()
+    .$default(() => Date.now()),
+})
+
+/** See {@link LegacyBlobTable}. */
+export const LegacyBlobRefTable = sqliteTable(
+  "blob_ref",
+  {
+    session_id: text()
+      .$type<SessionSchema.ID>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    message_id: text().$type<SessionMessage.ID>().notNull(),
+    hash: text()
+      .notNull()
+      .references(() => LegacyBlobTable.hash, { onDelete: "cascade" }),
+    seq: integer().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.session_id, table.message_id, table.hash] }),
+    index("blob_ref_hash_idx").on(table.hash),
+    index("blob_ref_session_seq_idx").on(table.session_id, table.seq),
+  ],
+)
+
+/**
  * Which message or pending inbox row uses which blob, so a blob a session's media no longer needs can go. A paste's
  * message keeps a `media:<hash>` ref; this links it to the session's `blob_v2` row with those bytes.
  */
 export const BlobRefTable = sqliteTable(
-  "blob_ref",
+  "blob_ref_v2",
   {
     session_id: text()
       .$type<SessionSchema.ID>()
@@ -205,7 +242,7 @@ export const BlobRefTable = sqliteTable(
   },
   (table) => [
     primaryKey({ columns: [table.session_id, table.message_id, table.blob_id] }),
-    index("blob_ref_blob_idx").on(table.blob_id),
-    index("blob_ref_session_seq_idx").on(table.session_id, table.seq),
+    index("blob_ref_v2_blob_idx").on(table.blob_id),
+    index("blob_ref_v2_session_seq_idx").on(table.session_id, table.seq),
   ],
 )
