@@ -381,7 +381,7 @@ Earlier work
     ])
   })
 
-  test("tells the model where a pasted attachment's copy is saved, and offers types it can't view as files", () => {
+  test("names a pasted attachment's stored file, and offers types the model can't view as files", () => {
     const image = FileAttachment.make({
       data: Base64.make("aGVsbG8="),
       mime: "image/png",
@@ -415,23 +415,12 @@ Earlier work
         content: [
           TextPart.make("Look"),
           TextPart.make(
-            'The attached file "cat.png" is also saved, read-only, at "/data/blobs/abc" (image/png). Copy it to a writable path ending in .png before editing or moving it.',
+            'The attached file "cat.png" is also saved, read-only, at "/data/blobs/abc" (image/png). To edit or move it, copy it to a path ending in .png and make the copy writable.',
           ),
           { type: "media", media: Media.base64(Base64.make("aGVsbG8="), "image/png"), filename: "cat.png" },
           TextPart.make(
-            'File "data.xls" (application/vnd.ms-excel) is saved, read-only, at "/data/blobs/def". Read it with your file tools when you need its contents. Copy it to a writable path ending in .xls before editing or moving it.',
+            'File "data.xls" is saved, read-only, at "/data/blobs/def" (application/vnd.ms-excel). Read it with your file tools when you need its contents. To edit or move it, copy it to a path ending in .xls and make the copy writable.',
           ),
-        ],
-      }),
-    ])
-    // Without a copy, nothing changes: the image alone, and a type the model can't view is left out.
-    expect(toLLMMessages([message], model)).toEqual([
-      Message.make({
-        id: id("pasted"),
-        role: "user",
-        content: [
-          TextPart.make("Look"),
-          { type: "media", media: Media.base64(Base64.make("aGVsbG8="), "image/png"), filename: "cat.png" },
         ],
       }),
     ])

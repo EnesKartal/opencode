@@ -8,7 +8,7 @@ import { BlobStore } from "@opencode/schema/blob-store"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
-import { Context, Duration, Effect, Layer, Option, Schedule, Schema, Stream } from "effect"
+import { Context, Duration, Effect, Layer, Schedule, Schema, Stream } from "effect"
 import { Database } from "./database/database.js"
 import type { SessionSchema } from "./session/schema.js"
 import { BlobV2Table } from "./blob-store/sql.js"
@@ -38,8 +38,6 @@ export class UnavailableError extends Schema.TaggedError<UnavailableError>()("Bl
 /** Every blob is a file here, named by the SHA-256 of its bytes and shared by blobs with the same bytes; the table holds what's known about each blob. */
 export const DIRECTORY = "blobs"
 const LIST_LIMIT = 50
-const PART_AGE = Duration.days(1)
-const SWEEP_INTERVAL = Duration.hours(1)
 const RECLAIM_INTERVAL = Duration.seconds(5)
 
 export interface WriteOptions {
@@ -57,13 +55,13 @@ export interface Range {
 export interface Interface {
   /** False where blobs can't be stored, such as a Durable Object with no local disk. */
   readonly supported: boolean
-  /** Where the bytes with this hash live. Shared by every blob with them, so never hand it out to be edited. */
+  /** Where the bytes with this hash live. Shared by every blob with them and read-only, so copy it before editing. */
   readonly path: (hash: string) => string
   /**
    * Makes sure the bytes are on disk under their hash and returns it, without adding a blob. Session media stage their
    * bytes this way before the transaction that adds their row, so the write lock is never held for file writes.
    */
-  readonly stage: (bytes: Uint8Array) => Effect.Effect<string, UnavailableError>
+  readonly stage: (bytes: Uint8Array, hash?: string) => Effect.Effect<string, UnavailableError>
   /**
    * Hands over hashes whose rows were deleted inside a transaction that may still roll back. Each file goes shortly
    * after, once a fresh transaction finds no row with its hash.
@@ -107,17 +105,22 @@ const layer = Layer.effect(
     const missing = (id: string) => new NotFoundError({ id, message: `Blob not found: ${id}` })
     const readFile = (target: string, range: Range) =>
       fs.stream(target, { offset: range.offset, bytesToRead: range.length })
+    const exists = (target: string) => fs.exists(target).pipe(Effect.orElseSucceed(() => false))
     // Stored files are read-only, so a tool handed one can't change bytes other blobs share by editing it in place.
     // Windows won't delete or replace a read-only file, so it's made writable again first.
     const unlink = (target: string) =>
       fs.chmod(target, 0o600).pipe(Effect.ignore, Effect.andThen(fs.remove(target, { force: true })), Effect.ignore)
-    // A file already there has the same bytes, so the new one is dropped rather than renamed over it.
+    // A file already there has the same bytes, so the new one is dropped rather than renamed over it; that includes
+    // losing a race to another write of the same bytes.
     const publish = (part: string, hash: string) =>
       Effect.gen(function* () {
-        if (yield* fs.exists(file(hash)).pipe(Effect.orElseSucceed(() => false)))
-          return yield* fs.remove(part, { force: true })
-        yield* fs.chmod(part, 0o400)
-        yield* fs.rename(part, file(hash))
+        if (yield* exists(file(hash))) return yield* unlink(part)
+        yield* fs.chmod(part, 0o400).pipe(Effect.ignore)
+        yield* fs.rename(part, file(hash)).pipe(
+          Effect.catch((error) =>
+            exists(file(hash)).pipe(Effect.flatMap((there) => (there ? unlink(part) : Effect.fail(error)))),
+          ),
+        )
       })
 
     const find = Effect.fnUntraced(function* (id: ID) {
@@ -184,7 +187,7 @@ const layer = Layer.effect(
 
     const content = Effect.fn("BlobStore.content")(function* (id: ID, range?: Range) {
       const row = yield* find(id)
-      if (!(yield* fs.exists(file(row.hash)).pipe(Effect.orElseSucceed(() => false)))) return yield* missing(id)
+      if (!(yield* exists(file(row.hash)))) return yield* missing(id)
       return readFile(file(row.hash), range ?? { offset: 0, length: row.bytes }).pipe(Stream.orDie)
     })
 
@@ -288,10 +291,10 @@ const layer = Layer.effect(
       return toInfo(row)
     })
 
-    const stage = Effect.fn("BlobStore.stage")(function* (bytes: Uint8Array) {
-      const hash = createHash("sha256").update(bytes).digest("hex")
+    const stage = Effect.fn("BlobStore.stage")(function* (bytes: Uint8Array, known?: string) {
+      const hash = known ?? createHash("sha256").update(bytes).digest("hex")
       // Files stored before they were made read-only become so here, before a session hands their path out.
-      if (yield* fs.exists(file(hash)).pipe(Effect.orElseSucceed(() => false)))
+      if (yield* exists(file(hash)))
         return yield* fs.chmod(file(hash), 0o400).pipe(Effect.ignore, Effect.as(hash))
       const part = path.join(directory, ID.create() + ".part")
       const unavailable = (cause: unknown) =>
@@ -303,7 +306,7 @@ const layer = Layer.effect(
           yield* handle.writeAll(bytes).pipe(Effect.mapError(unavailable))
           yield* handle.sync.pipe(Effect.mapError(unavailable))
         }),
-      ).pipe(Effect.onError(() => fs.remove(part, { force: true }).pipe(Effect.ignore)))
+      ).pipe(Effect.onError(() => unlink(part)))
       yield* publish(part, hash).pipe(Effect.mapError(unavailable))
       return hash
     })
@@ -335,36 +338,19 @@ const layer = Layer.effect(
                 if (named === undefined) yield* unlink(file(hash))
               }),
             )
-            .pipe(Effect.ignore),
+            // Tried again on the next pass, such as when the database was busy.
+            .pipe(Effect.catchCause(() => Effect.sync(() => released.add(hash)))),
         { discard: true },
       )
     })
     yield* reclaim.pipe(Effect.repeat(Schedule.spaced(RECLAIM_INTERVAL)), Effect.forkScoped)
     yield* Effect.addFinalizer(() => reclaim)
 
-    // A write that died midway leaves its `.part` file; one a day old is no longer being written.
-    const sweepParts = Effect.gen(function* () {
-      const names = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => [] as string[]))
-      const cutoff = Date.now() - Duration.toMillis(PART_AGE)
-      yield* Effect.forEach(
-        names.filter((name) => name.endsWith(".part")),
-        (name) =>
-          Effect.gen(function* () {
-            const info = yield* fs.stat(path.join(directory, name)).pipe(Effect.option)
-            const mtime = Option.flatMap(info, (stat) => stat.mtime)
-            if (Option.isSome(mtime) && mtime.value.getTime() < cutoff)
-              yield* fs.remove(path.join(directory, name), { force: true }).pipe(Effect.ignore)
-          }),
-        { discard: true },
-      )
-    })
-    yield* sweepParts.pipe(Effect.repeat(Schedule.spaced(SWEEP_INTERVAL)), Effect.forkScoped)
-
     const write = <E>(stream: Stream.Stream<Uint8Array, E>, options: WriteOptions = {}) =>
       Effect.suspend(() => {
         const id = ID.create()
         return store(id, stream, options).pipe(
-          Effect.onError(() => fs.remove(path.join(directory, id + ".part"), { force: true }).pipe(Effect.ignore)),
+          Effect.onError(() => unlink(path.join(directory, id + ".part"))),
         )
       }).pipe(Effect.withSpan("BlobStore.write"))
 

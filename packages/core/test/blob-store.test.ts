@@ -191,12 +191,11 @@ it.effect("removes a released file only once no row names its bytes", () =>
     const files = () => Effect.promise(() => fs.readdir(path.join(dir, "data", BlobStore.DIRECTORY)))
     yield* Effect.gen(function* () {
       const blobs = yield* BlobStore.Service
-      const kept = yield* blobs.write(Stream.make(png))
+      yield* blobs.write(Stream.make(png))
       const loose = new Uint8Array([1, 2, 3])
       expect(yield* blobs.stage(loose)).toBe(sha256(loose))
       // Staged bytes no row names, and bytes a row still names, both released.
       yield* blobs.release([sha256(loose), sha256(png)])
-      expect(kept.bytes).toBe(png.length)
     }).pipe(Effect.provide(app(dir)))
     // The store reclaims what it was handed when it shuts down, if not before.
     expect(yield* files()).toEqual([sha256(png)])
@@ -215,6 +214,7 @@ it.effect("the upgrade moves session media out of the database into the blob sto
         Effect.gen(function* () {
           // The tables as they were before this upgrade, with two sessions sharing one image and a blob nothing uses.
           yield* tx.run("DROP TABLE blob_ref_v2")
+          yield* tx.run("DROP INDEX blob_v2_session_hash_idx")
           yield* tx.run(
             sql`INSERT INTO project (id, worktree, sandboxes, time_created, time_updated) VALUES ('global', '/', '[]', 0, 0) ON CONFLICT DO NOTHING`,
           )
@@ -231,6 +231,11 @@ it.effect("the upgrade moves session media out of the database into the blob sto
           yield* tx.run(sql`INSERT INTO blob_ref VALUES ('ses_media_a', 'msg_1', ${sha256(png)}, 1)`)
           yield* tx.run(sql`INSERT INTO blob_ref VALUES ('ses_media_a', 'msg_2', ${sha256(png)}, 2)`)
           yield* tx.run(sql`INSERT INTO blob_ref VALUES ('ses_media_b', 'msg_3', ${sha256(png)}, 1)`)
+          // Bytes that don't match their hash can't be written, so they stay where they were.
+          yield* tx.run(
+            sql`INSERT INTO blob (hash, mime, bytes, data, time_created) VALUES (${"f".repeat(64)}, 'image/png', 3, ${Buffer.from("bad")}, 5)`,
+          )
+          yield* tx.run(sql`INSERT INTO blob_ref VALUES ('ses_media_b', 'msg_4', ${"f".repeat(64)}, 2)`)
         }),
       )
       yield* db.transaction((tx) => mediaUpgrade.up(tx).pipe(Effect.provide(global)))
@@ -252,8 +257,11 @@ it.effect("the upgrade moves session media out of the database into the blob sto
         ["msg_2", true],
         ["msg_3", true],
       ])
-      // The old tables stay for older builds, emptied.
-      expect(yield* db.all(sql`SELECT hash FROM blob UNION ALL SELECT hash FROM blob_ref`)).toEqual([])
+      // The old tables stay for older builds, keeping only the image that couldn't move.
+      expect(yield* db.all(sql`SELECT hash FROM blob UNION ALL SELECT hash FROM blob_ref`)).toEqual([
+        { hash: "f".repeat(64) },
+        { hash: "f".repeat(64) },
+      ])
       expect((yield* Effect.promise(() => fs.readFile(path.join(blobs, sha256(png))))).equals(Buffer.from(png))).toBe(
         true,
       )

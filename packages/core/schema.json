@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "ddf31de0-db44-407b-ba8f-057977d25334",
-  "prevIds": ["5a81eade-f8b4-4702-8730-c0b0dc7196c7"],
+  "id": "32197e70-276d-42e1-a385-dd11bb0f4dc8",
+  "prevIds": ["ddf31de0-db44-407b-ba8f-057977d25334"],
   "ddl": [
     {
       "name": "account_state",
@@ -2690,6 +2690,24 @@
       "where": null,
       "origin": "manual",
       "name": "blob_v2_hash_idx",
+      "entityType": "indexes",
+      "table": "blob_v2"
+    },
+    {
+      "columns": [
+        {
+          "value": "session_id",
+          "isExpression": false
+        },
+        {
+          "value": "hash",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "blob_v2_session_hash_idx",
       "entityType": "indexes",
       "table": "blob_v2"
     },

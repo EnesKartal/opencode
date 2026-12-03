@@ -62,7 +62,7 @@ const directoryAttachment = (file: FileAttachment): TextPart => ({
     .join("\n")}`,
 })
 
-/** Where a pasted attachment's copy is, by attachment; see {@link SessionBlob.attachmentPaths}. */
+/** Where a pasted attachment's stored file is, by attachment; see {@link SessionBlob.attachmentPaths}. */
 export type AttachmentPaths = ReadonlyMap<FileAttachment, string>
 
 const extensions: Record<string, string> = {
@@ -73,26 +73,22 @@ const extensions: Record<string, string> = {
   "application/pdf": ".pdf",
 }
 
-const label = (file: FileAttachment) => (file.name === undefined ? "" : ` "${file.name}"`)
-
-/** The stored file has no extension, so a copy to edit should get the one its type has. */
-const extensionOf = (file: FileAttachment) => {
-  const named = file.name === undefined ? "" : (/\.[A-Za-z0-9]{1,8}$/.exec(file.name)?.[0] ?? "")
-  return named || extensions[file.mime] || ""
-}
-
-const copyHint = (file: FileAttachment) => {
-  const extension = extensionOf(file)
-  return extension === ""
-    ? "Copy it to a writable path before editing or moving it."
-    : `Copy it to a writable path ending in ${extension} before editing or moving it.`
-}
-
-// Says nothing about the media being visible: a model without image or PDF input gets an error in its place.
-const savedAt = (file: FileAttachment, path: string) =>
-  TextPart.make(
-    `The attached file${label(file)} is also saved, read-only, at "${path}" (${file.mime}). ${copyHint(file)}`,
+/**
+ * Names the stored file, which is read-only and has no extension. Says nothing about the media being visible: a model
+ * without image or PDF input gets an error in its place. A copy of a read-only file is read-only too, hence the last step.
+ */
+const storedFile = (file: FileAttachment, path: string, viewable: boolean) => {
+  const extension = /\.[A-Za-z0-9]{1,8}$/.exec(file.name ?? "")?.[0] ?? extensions[file.mime]
+  return TextPart.make(
+    [
+      `${viewable ? "The attached file" : "File"}${file.name === undefined ? "" : ` "${file.name}"`} ${viewable ? "is also" : "is"} saved, read-only, at "${path}" (${file.mime}).`,
+      viewable ? undefined : "Read it with your file tools when you need its contents.",
+      `To edit or move it, copy it${extension === undefined ? "" : ` to a path ending in ${extension}`} and make the copy writable.`,
+    ]
+      .filter((line) => line !== undefined)
+      .join(" "),
   )
+}
 
 const attachmentContent = (file: FileAttachment, paths?: AttachmentPaths): Array<TextPart | MediaPart> => {
   if (file.mime === "text/plain") return [textAttachment(file)]
@@ -101,15 +97,10 @@ const attachmentContent = (file: FileAttachment, paths?: AttachmentPaths): Array
   if (imageMimes.has(file.mime) || file.mime === "application/pdf") {
     const location = attachmentLocation(file)
     if (location !== undefined) return [TextPart.make(`Attached file: ${location}`), media(file)]
-    return [...(saved === undefined ? [] : [savedAt(file, saved)]), media(file)]
+    return [...(saved === undefined ? [] : [storedFile(file, saved, true)]), media(file)]
   }
   // A type the model can't take as media is still a file its tools can open.
-  if (saved !== undefined)
-    return [
-      TextPart.make(
-        `File${label(file)} (${file.mime}) is saved, read-only, at "${saved}". Read it with your file tools when you need its contents. ${copyHint(file)}`,
-      ),
-    ]
+  if (saved !== undefined) return [storedFile(file, saved, false)]
   return []
 }
 

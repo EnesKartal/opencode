@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, open, rename, rm, stat } from "node:fs/promises"
 import path from "node:path"
 import { sql } from "drizzle-orm"
 import { Effect } from "effect"
@@ -10,8 +10,9 @@ import type { DatabaseMigration } from "../migration.js"
 /**
  * Session media move from the `blob` table, bytes inside SQLite, into the blob store: each image becomes a file
  * under its hash and one `blob_v2` row per session that uses it, linked from `blob_ref_v2`. The old `blob` and
- * `blob_ref` tables stay, emptied, because older builds opened on this database still release refs from them.
- * Files are only ever written, never removed, so a rerun after a failed commit finds everything it needs.
+ * `blob_ref` tables stay, because older builds opened on this database still release refs from them; what moved
+ * leaves them, and an image that couldn't be written stays there rather than being lost. Files are only ever written,
+ * never removed, so a rerun after a failed commit finds everything it needs.
  */
 const migration: DatabaseMigration.Imperative = {
   id: "20261203202930_session_media_blobs",
@@ -31,6 +32,7 @@ const migration: DatabaseMigration.Imperative = {
       `)
       yield* tx.run(`CREATE INDEX \`blob_ref_v2_blob_idx\` ON \`blob_ref_v2\` (\`blob_id\`);`)
       yield* tx.run(`CREATE INDEX \`blob_ref_v2_session_seq_idx\` ON \`blob_ref_v2\` (\`session_id\`,\`seq\`);`)
+      yield* tx.run(`CREATE INDEX \`blob_v2_session_hash_idx\` ON \`blob_v2\` (\`session_id\`,\`hash\`);`)
       const hashes = yield* tx.all<{ hash: string }>(
         sql`SELECT DISTINCT r.hash AS hash FROM blob_ref r JOIN blob b ON b.hash = r.hash`,
       )
@@ -50,9 +52,9 @@ const migration: DatabaseMigration.Imperative = {
             if (!blob) return
             const stored = yield* Effect.tryPromise(() => storeFile(directory, hash, blob.data)).pipe(
               Effect.as(true),
-              // Without a local disk, as on a Durable Object, the image can't move; its refs read as unavailable.
+              // Without room or a local disk, as on a Durable Object, the image stays in the old tables.
               Effect.catchCause((cause) =>
-                Effect.logWarning("dropped session media that could not be written to the blob store", {
+                Effect.logWarning("kept session media in the old table: it could not be written to the blob store", {
                   hash,
                   cause,
                 }).pipe(Effect.as(false)),
@@ -78,11 +80,12 @@ const migration: DatabaseMigration.Imperative = {
                 }),
               { discard: true },
             )
+            yield* tx.run(sql`DELETE FROM blob_ref WHERE hash = ${hash}`)
           }),
         { discard: true },
       )
-      yield* tx.run(`DELETE FROM \`blob_ref\`;`)
-      yield* tx.run(`DELETE FROM \`blob\`;`)
+      // What moved, and bytes no ref uses.
+      yield* tx.run(`DELETE FROM \`blob\` WHERE \`hash\` NOT IN (SELECT \`hash\` FROM \`blob_ref\`);`)
     })
   },
 }
@@ -105,6 +108,10 @@ async function storeFile(directory: string, hash: string, data: Uint8Array) {
   // Read-only like every stored file, since a session may hand its path to the agent. A part left by a run that
   // died is read-only too, so it goes first.
   await rm(part, { force: true })
-  await writeFile(part, data, { mode: 0o400 })
+  // Synced before the rename, since the bytes leave the database in the same commit.
+  const handle = await open(part, "w", 0o400)
+  await handle.writeFile(data)
+  await handle.sync()
+  await handle.close()
   await rename(part, target)
 }

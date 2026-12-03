@@ -46,6 +46,7 @@ import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
 import { Snapshot } from "@opencode/core/snapshot"
 import { BlobStore } from "@opencode/core/blob-store"
 import { BlobV2Table } from "@opencode/core/blob-store/sql"
+import { refRows } from "./fixture/blob-refs"
 import type { FileAttachment } from "@opencode/schema/prompt"
 
 const it = testEffect(
@@ -105,23 +106,6 @@ const attachment = (name: string, bytes = png, mime = "image/png") => ({
   name,
 })
 const build = Agent.defaultID
-
-/** Each ref with its blob row's hash, oldest first. */
-const refRows = Effect.gen(function* () {
-  const db = (yield* Database.Service).db
-  return yield* db
-    .select({
-      session: BlobRefTable.session_id,
-      message: BlobRefTable.message_id,
-      hash: BlobV2Table.hash,
-      seq: BlobRefTable.seq,
-    })
-    .from(BlobRefTable)
-    .innerJoin(BlobV2Table, eq(BlobV2Table.id, BlobRefTable.blob_id))
-    .orderBy(asc(BlobRefTable.seq))
-    .all()
-    .pipe(Effect.orDie)
-})
 
 const assistantRow = (
   id: SessionMessage.ID,
@@ -2088,8 +2072,7 @@ describe("SessionProjector", () => {
         },
       })
       expect(split.moved).toBe(true)
-      expect(split.hashes).toEqual(new Set([hash]))
-      expect(split.blobs).toEqual([{ hash, mime: "image/png", bytes: png.byteLength, data: png }])
+      expect(split.blobs).toEqual([{ hash, mime: "image/png", data: png }])
       expect(split.data).toMatchObject({
         type: "tool",
         state: {

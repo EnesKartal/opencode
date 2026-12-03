@@ -105,7 +105,7 @@ const layer = Layer.effect(
             subpath,
           }))
         // Staged before the transaction, so its write lock isn't held while every file is written.
-        if (media) yield* Effect.forEach(split, (row) => SessionBlob.save(db, row.blobs), { discard: true })
+        if (media) yield* Effect.forEach(split, (row) => SessionBlob.save(row.blobs), { discard: true })
         yield* bus
           .publish(
             SessionEvent.Created,
@@ -128,7 +128,7 @@ const layer = Layer.effect(
               commit: (seq) =>
                 Effect.gen(function* () {
                   if (messages.length > 0) {
-                    if (media) yield* Effect.forEach(split, (row) => SessionBlob.save(db, row.blobs), { discard: true })
+                    if (media) yield* Effect.forEach(split, (row) => SessionBlob.save(row.blobs), { discard: true })
                     const stored = media
                       ? messages.map((message, i) => ({ ...message, data: split[i]!.data }))
                       : messages

@@ -144,7 +144,7 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
     description: input.description,
     mention: input.mention,
   })
-  if (resolved.source.type === "inline") yield* SessionBlob.stage(attachment)
+  yield* SessionBlob.stage(attachment)
   return attachment
 })
 
