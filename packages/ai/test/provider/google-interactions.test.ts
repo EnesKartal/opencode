@@ -8,8 +8,9 @@ import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = Google.configure({ apiKey: "test", baseURL: "https://generativelanguage.test/v1beta" }).interactions(
+const model = Google.google({ apiKey: "test", baseURL: "https://generativelanguage.test/v1beta" }).model(
   "gemini-3.8-flash",
+  { api: "interactions" },
 )
 
 const generate = (...events: ReadonlyArray<unknown>) =>
@@ -30,16 +31,14 @@ describe("Google Interactions", () => {
           )
         }),
       )
-      const configured = Google.configure({
+      const configured = Google.google({
         apiKey: "test",
         baseURL: "https://generativelanguage.test/v1beta",
-        providerOptions: {
-          safetySettings: [
-            { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_LOW_AND_ABOVE" },
-            { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_ONLY_HIGH" },
-          ],
-        },
-      }).interactions("gemini-3.8-flash")
+        safetySettings: [
+          { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_LOW_AND_ABOVE" },
+          { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_ONLY_HIGH" },
+        ],
+      }).model("gemini-3.8-flash", { api: "interactions" })
       yield* AI.generate(ai.request({ model: configured, prompt: "Hi" })).pipe(Effect.provide(layer))
 
       expect(bodies).toHaveLength(1)
@@ -80,7 +79,7 @@ describe("Google Interactions", () => {
 
       expect(error.reason).toMatchObject({
         _tag: "InvalidProviderOutput",
-        route: "google/google-interactions",
+        route: "google/interactions",
         message: "The provider response ended unexpectedly.",
         classification: "incomplete-stream",
       })
@@ -136,7 +135,7 @@ describe("Google Interactions", () => {
 
         expect(fromCompleted.reason).toMatchObject({
           _tag: "InvalidProviderOutput",
-          route: "google/google-interactions",
+          route: "google/interactions",
           message: `Stopped: ${code}`,
           classification: "incomplete-stream",
           body: JSON.stringify(completedEvent),
@@ -148,7 +147,7 @@ describe("Google Interactions", () => {
         const fromError = yield* generate(streamEvent).pipe(Effect.flip)
         expect(fromError.reason).toMatchObject({
           _tag: "InvalidProviderOutput",
-          route: "google/google-interactions",
+          route: "google/interactions",
           message: `Stream error: ${code}`,
           classification: "incomplete-stream",
           body: JSON.stringify(streamEvent),
@@ -168,7 +167,7 @@ describe("Google Interactions", () => {
         const fromCompleted = yield* generate(completedEvent).pipe(Effect.flip)
         expect(fromCompleted.reason).toMatchObject({
           _tag: "InvalidProviderOutput",
-          route: "google/google-interactions",
+          route: "google/interactions",
           message: `Rejected: ${code}`,
           body: JSON.stringify(completedEvent),
         })
@@ -180,7 +179,7 @@ describe("Google Interactions", () => {
         const fromError = yield* generate(streamEvent).pipe(Effect.flip)
         expect(fromError.reason).toMatchObject({
           _tag: "InvalidProviderOutput",
-          route: "google/google-interactions",
+          route: "google/interactions",
           message: `Stream rejected: ${code}`,
           body: JSON.stringify(streamEvent),
         })

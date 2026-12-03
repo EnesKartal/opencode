@@ -3,12 +3,14 @@ import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { Google } from "../../src/providers.js"
-import { RequestExecutor } from "../../src/route.js"
+import { RequestExecutor } from "../../src/route/executor.js"
 import { recordedTests } from "../recorded-test.js"
 import { weatherTool } from "../recorded-scenarios.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = Google.configure({ apiKey: process.env.GEMINI_API_KEY ?? "fixture" }).interactions("gemini-3.8-flash")
+const model = Google.google({ apiKey: process.env.GEMINI_API_KEY ?? "fixture" }).model("gemini-3.8-flash", {
+  api: "interactions",
+})
 const recorded = recordedTests({
   prefix: "google-interactions",
   provider: "google",
